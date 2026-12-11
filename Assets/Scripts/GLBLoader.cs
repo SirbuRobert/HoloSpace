@@ -72,74 +72,91 @@ public class GLBLoader : MonoBehaviour
     private async Task LoadAsync(string proxyBaseUrl, string modelId, ModelMetadata metadata)
     {
         IsLoading = true;
+        GameObject root = null;
+        bool handedOff = false;
 
-        // ── 1. Descarcam GLB ──────────────────────────────────────────────────
-        string fileUrl   = $"{proxyBaseUrl}/models/{modelId}/file";
-        string localPath = Path.Combine(Application.temporaryCachePath, $"{modelId}.glb");
-
-        Debug.Log($"[GLBLoader] Descarcă: {fileUrl}");
-
-        bool downloaded = await DownloadFileAsync(fileUrl, localPath);
-        if (!downloaded)
+        // Task-ul e fire-and-forget: prindem aici orice exceptie, altfel IsLoading ramane true
+        try
         {
-            Fail("Download eșuat — verifică conexiunea și URL-ul proxy.");
-            return;
+            // ── 1. Descarcam GLB ──────────────────────────────────────────────────
+            string fileUrl   = $"{proxyBaseUrl}/models/{modelId}/file";
+            string localPath = Path.Combine(Application.temporaryCachePath, $"{modelId}.glb");
+
+            Debug.Log($"[GLBLoader] Descarcă: {fileUrl}");
+
+            bool downloaded = await DownloadFileAsync(fileUrl, localPath);
+            if (!downloaded)
+            {
+                Fail("Download eșuat — verifică conexiunea și URL-ul proxy.");
+                return;
+            }
+
+            Debug.Log($"[GLBLoader] Salvat: {localPath}");
+
+            // ── 2. Incarcam cu glTFast ────────────────────────────────────────────
+            var gltf    = new GltfImport();
+            var fileUri = new Uri(localPath);
+            bool loaded = await gltf.Load(fileUri);
+
+            if (!loaded)
+            {
+                Fail("glTFast: fișier GLB invalid sau format nesuportat.");
+                return;
+            }
+
+            // ── 3. Instantiem ───────────────────────────────────────────────────
+            root = new GameObject(metadata?.title ?? "Model");
+            bool instantiated = await gltf.InstantiateMainSceneAsync(root.transform);
+
+            if (!instantiated)
+            {
+                Destroy(root);
+                root = null;
+                Fail("glTFast: instanțiere eșuată.");
+                return;
+            }
+
+            // ── 4. Normalizam scala ────────────────────────────────────────────
+            NormalizeScale(root);
+
+            // ── 5. Asteptam 2 frame-uri (glTFast seteaza materialele lazy) ───────
+            await WaitFramesAsync(2);
+
+            // ── 6. Fix materiale (shaderele glTFast sunt stripped pe iOS) ────────
+            // Pasam gltf ca sa putem accesa texturile direct via GetTexture()
+            FixMaterialsForURP(root, gltf);
+
+            // ── 6. Legam gaze interaction ──────────────────────────────────────
+            int gazeLayer = LayerMask.NameToLayer(gazeLayerName);
+            WireGazeInteraction(root, metadata, gazeLayer >= 0 ? gazeLayer : 0);
+
+            // ── 6. Pasam la ARPlacementManager (sau fallback) ──────────────────
+            handedOff = true;
+            if (arPlacementManager != null)
+            {
+                // Distruge solar system + intra in placement mode pentru noul model
+                arPlacementManager.ResetForObject(root);
+                Debug.Log($"[GLBLoader] ✓ '{metadata?.title}' pregătit pentru plasare AR.");
+            }
+            else
+            {
+                // Fallback: plasare directa in fata camerei
+                PlaceInFrontOfCamera(root);
+                Debug.Log($"[GLBLoader] ✓ '{metadata?.title}' plasat (fallback, fără ARPlacementManager).");
+            }
+
+            OnModelLoaded?.Invoke(root, metadata);
         }
-
-        Debug.Log($"[GLBLoader] Salvat: {localPath}");
-
-        // ── 2. Incarcam cu glTFast ────────────────────────────────────────────
-        var gltf    = new GltfImport();
-        var fileUri = new Uri(localPath);
-        bool loaded = await gltf.Load(fileUri);
-
-        if (!loaded)
+        catch (Exception e)
         {
-            Fail("glTFast: fișier GLB invalid sau format nesuportat.");
-            return;
+            Debug.LogException(e);
+            if (root != null && !handedOff) Destroy(root);
+            Fail($"Eroare la încărcare: {e.Message}");
         }
-
-        // ── 3. Instantiem ───────────────────────────────────────────────────
-        var root = new GameObject(metadata?.title ?? "Model");
-        bool instantiated = await gltf.InstantiateMainSceneAsync(root.transform);
-
-        if (!instantiated)
+        finally
         {
-            Destroy(root);
-            Fail("glTFast: instanțiere eșuată.");
-            return;
+            IsLoading = false;
         }
-
-        // ── 4. Normalizam scala ────────────────────────────────────────────
-        NormalizeScale(root);
-
-        // ── 5. Asteptam 2 frame-uri (glTFast seteaza materialele lazy) ───────
-        await WaitFramesAsync(2);
-
-        // ── 6. Fix materiale (shaderele glTFast sunt stripped pe iOS) ────────
-        // Pasam gltf ca sa putem accesa texturile direct via GetTexture()
-        FixMaterialsForURP(root, gltf);
-
-        // ── 6. Legam gaze interaction ──────────────────────────────────────
-        int gazeLayer = LayerMask.NameToLayer(gazeLayerName);
-        WireGazeInteraction(root, metadata, gazeLayer >= 0 ? gazeLayer : 0);
-
-        // ── 6. Pasam la ARPlacementManager (sau fallback) ──────────────────
-        if (arPlacementManager != null)
-        {
-            // Distruge solar system + intra in placement mode pentru noul model
-            arPlacementManager.ResetForObject(root);
-            Debug.Log($"[GLBLoader] ✓ '{metadata?.title}' pregătit pentru plasare AR.");
-        }
-        else
-        {
-            // Fallback: plasare directa in fata camerei
-            PlaceInFrontOfCamera(root);
-            Debug.Log($"[GLBLoader] ✓ '{metadata?.title}' plasat (fallback, fără ARPlacementManager).");
-        }
-
-        OnModelLoaded?.Invoke(root, metadata);
-        IsLoading = false;
     }
 
     // ─── Frame waiter (bridge coroutine -> async Task) ─────────────────────────
@@ -210,26 +227,21 @@ public class GLBLoader : MonoBehaviour
             if (t != null) gltfTextures.Add(t);
         }
 
-        // Colectam texturile din materialele glTFast (daca nu sunt null/stripped)
+        // Colectam texturile din materialele glTFast (daca nu sunt null/stripped),
+        // indexate dupa instanta de material pe care glTFast o pune pe renderere
         var matTextures = new System.Collections.Generic.List<Texture2D>();
+        var matIndex    = new System.Collections.Generic.Dictionary<Material, int>();
         for (int i = 0; i < gltf.MaterialCount; i++)
         {
             var m = gltf.GetMaterial(i);
-            Texture2D tex = null;
-            if (m != null)
-            {
-                // Proprietatea glTFast ShaderGraph pentru albedo
-                foreach (var p in new[] { "baseColorTexture", "_BaseColorTexture", "_MainTex", "_BaseMap" })
-                    if (m.HasProperty(p)) { tex = m.GetTexture(p) as Texture2D; if (tex != null) break; }
-            }
-            matTextures.Add(tex); // poate fi null pentru materiale fara textura
+            if (m != null && !matIndex.ContainsKey(m)) matIndex.Add(m, i);
+            matTextures.Add(GetBaseColorTexture(m)); // poate fi null pentru materiale fara textura
         }
 
         Debug.Log($"[GLBLoader] FixMaterialsForURP | shader={urpShader.name} | " +
                   $"glTFast textures={gltfTextures.Count} | glTFast materials={matTextures.Count}");
 
         // ── Aplicam pe fiecare renderer ───────────────────────────────────────
-        int matSlotIdx = 0;
         int fixed_ = 0;
 
         foreach (var rend in root.GetComponentsInChildren<Renderer>(true))
@@ -241,7 +253,7 @@ public class GLBLoader : MonoBehaviour
             if (matCount == 0 && rend is MeshRenderer mr2)
             {
                 var mf = mr2.GetComponent<MeshFilter>();
-                if (mf?.sharedMesh != null) matCount = mf.sharedMesh.subMeshCount;
+                if (mf != null && mf.sharedMesh != null) matCount = mf.sharedMesh.subMeshCount;
             }
             if (matCount == 0) matCount = 1;
 
@@ -249,21 +261,19 @@ public class GLBLoader : MonoBehaviour
             for (int i = 0; i < matCount; i++)
             {
                 var dst = new Material(urpShader);
+                var src = i < mats.Length ? mats[i] : null;
 
-                // 1. Incercam textura din materialul glTFast corespunzator
+                // 1. Textura materialului glTF corespunzator slotului; fara textura daca nu are
                 Texture2D tex = null;
-                if (matSlotIdx < matTextures.Count)
-                    tex = matTextures[matSlotIdx];
-
-                // 2. Fallback: orice textura disponibila din gltf
-                if (tex == null && gltfTextures.Count > 0)
-                    tex = gltfTextures[matSlotIdx % gltfTextures.Count];
+                if (src != null)
+                    tex = matIndex.TryGetValue(src, out int gltfIdx)
+                        ? matTextures[gltfIdx]
+                        : GetBaseColorTexture(src);
 
                 if (tex != null)
                     dst.SetTexture("_BaseMap", tex);
 
-                // 3. Copiem culoarea din materialul original daca exista
-                var src = i < mats.Length ? mats[i] : null;
+                // 2. Copiem culoarea din materialul original daca exista
                 if (src != null)
                 {
                     dst.name = src.name;
@@ -273,7 +283,6 @@ public class GLBLoader : MonoBehaviour
 
                 newMats[i] = dst;
                 fixed_++;
-                matSlotIdx++;
             }
 
             rend.sharedMaterials = newMats;
@@ -281,6 +290,20 @@ public class GLBLoader : MonoBehaviour
 
         Debug.Log($"[GLBLoader] Materiale fix URP: {fixed_} actualizate, " +
                   $"texturi aplicate din {gltfTextures.Count} disponibile.");
+    }
+
+    private static Texture2D GetBaseColorTexture(Material m)
+    {
+        if (m == null) return null;
+
+        // Proprietatea glTFast ShaderGraph pentru albedo
+        foreach (var p in new[] { "baseColorTexture", "_BaseColorTexture", "_MainTex", "_BaseMap" })
+        {
+            if (!m.HasProperty(p)) continue;
+            var tex = m.GetTexture(p) as Texture2D;
+            if (tex != null) return tex;
+        }
+        return null;
     }
 
     // ─── Scale normalization ──────────────────────────────────────────────────
@@ -349,7 +372,8 @@ public class GLBLoader : MonoBehaviour
             t.gameObject.layer = gazeLayer;
             AddCollider(t.gameObject);
 
-            var part = t.GetComponent<SelectablePart>() ?? t.gameObject.AddComponent<SelectablePart>();
+            var part = t.GetComponent<SelectablePart>();
+            if (part == null) part = t.gameObject.AddComponent<SelectablePart>();
             part.Initialize(t.gameObject.name, desc);
             count++;
         }
@@ -379,7 +403,8 @@ public class GLBLoader : MonoBehaviour
             root.AddComponent<BoxCollider>();
         }
 
-        var part = root.GetComponent<SelectablePart>() ?? root.AddComponent<SelectablePart>();
+        var part = root.GetComponent<SelectablePart>();
+        if (part == null) part = root.AddComponent<SelectablePart>();
         string title = metadata?.title ?? root.name;
         string desc  = $"Model AR: {title}. Poți pune întrebări despre el folosind butonul vocal.";
         part.Initialize(title, desc);
@@ -390,7 +415,7 @@ public class GLBLoader : MonoBehaviour
         if (go.GetComponent<Collider>() != null) return;
 
         var mf = go.GetComponent<MeshFilter>();
-        if (mf?.sharedMesh != null)
+        if (mf != null && mf.sharedMesh != null)
         {
             var mc = go.AddComponent<MeshCollider>();
             mc.sharedMesh = mf.sharedMesh;

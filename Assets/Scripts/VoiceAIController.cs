@@ -72,6 +72,7 @@ public class VoiceAIController : MonoBehaviour
     private State       currentState = State.Idle;
     private AudioClip   recordingClip;
     private Coroutine   autoStopCoroutine;
+    private AudioClip   lastTtsClip; // clip TTS creat la runtime, distrus cand e inlocuit
 
     // Capturam selectia in momentul pornirii inregistrarii
     // (utilizatorul poate schimba selectia in timp ce vorbeste)
@@ -412,6 +413,8 @@ public class VoiceAIController : MonoBehaviour
                             // Oprim orice redare anterioara (ex. raspuns precedent)
                             ttsAudioSource.Stop();
                             ttsAudioSource.clip = clip;
+                            if (lastTtsClip != null && lastTtsClip != clip) Destroy(lastTtsClip);
+                            lastTtsClip = clip;
                             ttsAudioSource.Play();
                             Debug.Log($"[VoiceAI] TTS redare pornită ({clip.length:F1}s).");
                         },

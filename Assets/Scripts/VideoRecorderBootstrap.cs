@@ -1,4 +1,5 @@
 #if UNITY_IOS
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -37,6 +38,9 @@ public class VideoRecorderBootstrap : MonoBehaviour
 
     private HoloKitVideoRecorder recorder;
     private bool wasInterruptedByBackground;
+
+    // Fisiere oprite dar inca nesalvate in galerie; CleanTempVideoFiles nu le atinge
+    private readonly HashSet<string> pendingSaves = new HashSet<string>();
 
     // ─── Native plugin ───────────────────────────────────────────────────────────
 #if !UNITY_EDITOR
@@ -109,29 +113,28 @@ public class VideoRecorderBootstrap : MonoBehaviour
         Debug.Log($"[VideoRecorderBootstrap] Recording oprit. IsRecording={recorder.IsRecording}");
         UpdateButtonText();
 
-        // Salvam cel mai recent fisier Record_*.mp4 in Photo Library
-        StartCoroutine(SaveLatestRecordingAfterDelay(0.5f));
+        // Retinem fisierul exact acum, inainte ca o noua inregistrare sa devina "cea mai recenta"
+        string recordedFile = FindLatestRecording();
+        if (recordedFile != null)
+            pendingSaves.Add(recordedFile);
+
+        StartCoroutine(SaveRecordingAfterDelay(recordedFile, 0.5f));
     }
 
-    private System.Collections.IEnumerator SaveLatestRecordingAfterDelay(float delay)
+    private System.Collections.IEnumerator SaveRecordingAfterDelay(string latestFile, float delay)
     {
         // Delay initial minim
         yield return new UnityEngine.WaitForSeconds(delay);
 
-        // Gasim fisierul inainte sa asteptam stabilizarea
-        string tempDir = Application.temporaryCachePath;
-        string latestFile = null;
-        if (Directory.Exists(tempDir))
-        {
-            latestFile = Directory.GetFiles(tempDir, "Record_*.mp4")
-                .OrderByDescending(File.GetLastWriteTime)
-                .FirstOrDefault();
-        }
-
         if (latestFile == null)
         {
-            Debug.LogWarning("[VideoRecorderBootstrap] Niciun fișier video găsit.");
-            yield break;
+            latestFile = FindLatestRecording();
+            if (latestFile == null)
+            {
+                Debug.LogWarning("[VideoRecorderBootstrap] Niciun fișier video găsit.");
+                yield break;
+            }
+            pendingSaves.Add(latestFile);
         }
 
         // Asteptam ca dimensiunea fisierului sa se stabilizeze;
@@ -158,29 +161,32 @@ public class VideoRecorderBootstrap : MonoBehaviour
         }
 
         Debug.Log($"[VideoRecorderBootstrap] Fișier stabil ({lastSize} bytes) — salvez în galerie.");
-        SaveLatestRecordingToGallery();
+        SaveRecordingToGallery(latestFile);
+        pendingSaves.Remove(latestFile);
     }
 
-    private void SaveLatestRecordingToGallery()
+    private static string FindLatestRecording()
     {
         string tempDir = Application.temporaryCachePath;
-        if (!Directory.Exists(tempDir)) return;
+        if (!Directory.Exists(tempDir)) return null;
 
-        // Gasim cel mai recent fisier Record_*.mp4
-        string latestFile = Directory.GetFiles(tempDir, "Record_*.mp4")
+        return Directory.GetFiles(tempDir, "Record_*.mp4")
             .OrderByDescending(File.GetLastWriteTime)
             .FirstOrDefault();
+    }
 
-        if (latestFile == null)
+    private static void SaveRecordingToGallery(string file)
+    {
+        if (!File.Exists(file))
         {
-            Debug.LogWarning("[VideoRecorderBootstrap] Niciun fișier video găsit pentru salvare.");
+            Debug.LogWarning($"[VideoRecorderBootstrap] Fișierul video nu mai există: {file}");
             return;
         }
 
-        Debug.Log($"[VideoRecorderBootstrap] Salvez în galerie: {latestFile}");
+        Debug.Log($"[VideoRecorderBootstrap] Salvez în galerie: {file}");
 
 #if UNITY_IOS && !UNITY_EDITOR
-        HoloSpace_SaveVideoToGallery(latestFile);
+        HoloSpace_SaveVideoToGallery(file);
 #else
         Debug.Log("[VideoRecorderBootstrap] (Editor — salvarea în galerie e disponibilă doar pe device)");
 #endif
@@ -193,7 +199,7 @@ public class VideoRecorderBootstrap : MonoBehaviour
         recordButtonText.text = isRec ? textStop : textStart;
     }
 
-    private static void CleanTempVideoFiles()
+    private void CleanTempVideoFiles()
     {
         string tempDir = Application.temporaryCachePath;
         if (!Directory.Exists(tempDir)) return;
@@ -201,6 +207,8 @@ public class VideoRecorderBootstrap : MonoBehaviour
         int count = 0;
         foreach (string file in Directory.GetFiles(tempDir, "Record_*.mp4"))
         {
+            if (pendingSaves.Contains(file)) continue;
+
             try { File.Delete(file); count++; }
             catch (System.Exception ex)
             {

@@ -59,15 +59,19 @@ public class ARPlacementManager : MonoBehaviour
         {
             currentPlacementPose = hits[0].pose;
 
-            placementReticle.SetActive(true);
-            placementReticle.transform.SetPositionAndRotation(
-                currentPlacementPose.position,
-                currentPlacementPose.rotation
-            );
+            if (placementReticle != null)
+            {
+                placementReticle.SetActive(true);
+                placementReticle.transform.SetPositionAndRotation(
+                    currentPlacementPose.position,
+                    currentPlacementPose.rotation
+                );
+            }
         }
         else
         {
-            placementReticle.SetActive(false);
+            if (placementReticle != null)
+                placementReticle.SetActive(false);
             gazeTimer = 0f;
         }
     }
@@ -81,8 +85,11 @@ public class ARPlacementManager : MonoBehaviour
 
         float progress = Mathf.Clamp01(gazeTimer / gazeTimeToPlace);
 
-        float scale = Mathf.Lerp(0.06f, 0.11f, progress);
-        placementReticle.transform.localScale = new Vector3(scale, scale, scale);
+        if (placementReticle != null)
+        {
+            float scale = Mathf.Lerp(0.06f, 0.11f, progress);
+            placementReticle.transform.localScale = new Vector3(scale, scale, scale);
+        }
 
         if (gazeTimer >= gazeTimeToPlace)
         {
@@ -100,6 +107,11 @@ public class ARPlacementManager : MonoBehaviour
         // Distruge ce e plasat acum (solar system sau alt model)
         if (placedObject != null)
         {
+            // Selectia curenta (ex. o planeta) dispare odata cu obiectul; anuntam UI-ul
+            var selection = SelectionManager.Instance != null ? SelectionManager.Instance.CurrentSelection : null;
+            if (selection != null && selection.transform.IsChildOf(placedObject.transform))
+                SelectionManager.Instance.ClearSelection();
+
             Destroy(placedObject);
             placedObject = null;
             PlacedObject = null;
@@ -161,7 +173,8 @@ public class ARPlacementManager : MonoBehaviour
         PlacedObject = placedObject;
 
         hasPlacedObject = true;
-        placementReticle.SetActive(false);
+        if (placementReticle != null)
+            placementReticle.SetActive(false);
 
         DisablePlaneDetection();
     }

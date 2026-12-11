@@ -20,6 +20,8 @@ public class GazeInteractor : MonoBehaviour
     private IGazeTarget currentTarget;
     private GameObject currentObject;
     private float gazeTimer;
+    // Setat dupa OnGazeComplete; se rearmeaza doar cand privirea paraseste obiectul
+    private bool gazeFired;
 
     private void Start()
     {
@@ -74,9 +76,13 @@ public class GazeInteractor : MonoBehaviour
             currentObject = hitObject;
             currentTarget = target;
             gazeTimer = 0f;
+            gazeFired = false;
 
             currentTarget.OnGazeEnter();
         }
+
+        if (gazeFired)
+            return;
 
         gazeTimer += Time.deltaTime;
 
@@ -88,14 +94,16 @@ public class GazeInteractor : MonoBehaviour
 
         if (gazeTimer >= gazeCompleteTime)
         {
+            gazeFired = true;
+            reticle?.Hide();
             currentTarget.OnGazeComplete();
-            ClearTarget();
         }
     }
 
     private void ClearTarget()
     {
-        if (currentTarget != null)
+        // Tinta poate fi distrusa intre timp (ex. dupa OnGazeComplete)
+        if (currentTarget != null && !(currentTarget is Object unityObj && unityObj == null))
             currentTarget.OnGazeExit();
 
         reticle?.Hide();
@@ -103,5 +111,6 @@ public class GazeInteractor : MonoBehaviour
         currentTarget = null;
         currentObject = null;
         gazeTimer = 0f;
+        gazeFired = false;
     }
 }
